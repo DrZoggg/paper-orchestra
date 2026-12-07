@@ -75,5 +75,90 @@ class OfficialSourceTests(OfflineTestCase):
         self.assertEqual(session.get.call_count, 1)
 
 
+class PublishedDoiFallbackTests(OfflineTestCase):
+    DOI = "10.5555/test"
+    TITLE = "Reliable cardiovascular evidence"
+    BYLINE = ["Alice Example", "Rina Patel", "Alice Example"]
+
+    def responses(self):
+        url = "https://doi.org/" + self.DOI
+        work = dict(id="https://openalex.org/W42", title=self.TITLE, doi=url, ids={"doi": url},
+                    primary_location={"doi": url, "version": "publishedVersion", "is_oa": True},
+                    abstract_inverted_index={"Formal": [0], "evidence.": [1]},
+                    authorships=[{"raw_author_name": name} for name in self.BYLINE])
+        formal = dict(DOI=self.DOI, title=[self.TITLE], published={"date-parts": [[2026, 11]]},
+                      author=[{"given": name.split()[0], "family": name.split()[-1]} for name in self.BYLINE],
+                      license=[{"content-version": "vor", "URL": "https://creativecommons.org/licenses/by/4.0/",
+                                "start": {"date-time": "2020-01-01T00:00:00Z"}}],
+                      **{"container-title": ["Example Journal"]})
+        return work, formal
+
+    def test_explicit_doi_recovers_signed_publication_when_index_is_unavailable(self):
+        work, formal = self.responses()
+        session = Mock()
+        session.get.side_effect = [response(status=429), response(work), response({"message": formal})]
+        result, receipt = resolve_candidate({"doi": self.DOI}, "2026-12-07", session=session)
+        self.assertEqual(result["authors"], self.BYLINE)
+        self.assertEqual(result["publication_date"], "2026-11")
+        self.assertEqual(result["abstract"], "Formal evidence.")
+        self.assertEqual(result["provider_status"], {"semantic_scholar": "api_error"})
+        self.assertEqual(receipt["attempts"][0]["http_status"], 429)
+        self.assertEqual(result["identifiers"], {"doi": self.DOI})
+        self.assertEqual(result["metadata_source"]["byline_source"]["provider"], "crossref")
+
+    def test_matched_index_without_abstract_recovers_verified_ordered_byline(self):
+        work, formal = self.responses()
+        item = record(abstract=None, authors=[{"name": "A. Example"}, {"name": "R. Patel"}],
+                      externalIds={"DOI": self.DOI})
+        session = Mock()
+        session.get.side_effect = [response(item), response({"resultList": {"result": []}}),
+                                   response(work), response({"message": formal})]
+        result, receipt = resolve_candidate({"doi": self.DOI}, "2026-12-07", session=session)
+        self.assertEqual(result["authors"], self.BYLINE)
+        self.assertEqual(result["identifiers"]["s2_id"], item["paperId"])
+        self.assertEqual(result["metadata_source"]["fields"], ["authors", "abstract"])
+        self.assertEqual(result["abstract_source"]["provider"], "openalex")
+        self.assertEqual(receipt["original_index_byline"], ["A. Example", "R. Patel"])
+
+    def test_different_byline_does_not_promote_the_index_record(self):
+        work, formal = self.responses()
+        item = record(abstract=None, authors=[{"name": "Alice Example"}, {"name": "Bob Wrong"}],
+                      externalIds={"DOI": self.DOI})
+        session = Mock()
+        session.get.side_effect = [response(item), response({"resultList": {"result": []}}),
+                                   response(work), response({"message": formal})]
+        result, receipt = resolve_candidate({"doi": self.DOI}, "2026-12-07", session=session)
+        self.assertEqual(result["reading_status"], "pending_full_text")
+        self.assertEqual(receipt["published_doi_source_checks"][0]["status"], "index_byline_conflict")
+
+    def test_mismatch_or_incomplete_text_stops_before_crossref(self):
+        for changes, expected in [
+            ({"doi": "https://doi.org/10.5555/other"}, "identity_conflict"),
+            ({"abstract_inverted_index": {"Broken": [2]}}, "no_complete_abstract"),
+        ]:
+            with self.subTest(status=expected):
+                work, _ = self.responses()
+                session = Mock()
+                session.get.side_effect = [response(status=429), response({**work, **changes})]
+                result, receipt = resolve_candidate({"doi": self.DOI}, "2026-12-07", session=session)
+                self.assertIsNone(result)
+                self.assertEqual(receipt["published_doi_attempt"]["status"], expected)
+                self.assertEqual(session.get.call_count, 2)
+
+    def test_month_precision_and_tdm_license_do_not_unlock_publication(self):
+        for cutoff, tdm_only in [("2026-11-15", False), ("2026-12-07", True)]:
+            work, formal = self.responses()
+            if tdm_only:
+                formal["license"][0]["content-version"] = "tdm"
+            session = Mock()
+            session.get.side_effect = [response(status=429), response(work), response({"message": formal})]
+            result, receipt = resolve_candidate({"doi": self.DOI}, cutoff, session=session)
+            self.assertIsNone(result)
+            if tdm_only:
+                self.assertEqual(receipt["published_doi_attempt"]["status"], "publication_date_venue_or_license_unconfirmed")
+            else:
+                self.assertEqual(receipt["published_doi_source_checks"][0]["status"], "date_unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

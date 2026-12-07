@@ -8,6 +8,7 @@ import hashlib
 from urllib.parse import urlparse
 
 from utils.formal_sources import FormalAbstractReader
+from utils.openalex_sources import consistent_byline
 from utils.paper_metadata import (build_paper_record, identifiers_for, identities_conflict,
                                   signed_unit_conflict, identity_key, merge_paper_records)
 from utils.scholar_utils import s2_resolve_paper, parse_cutoff
@@ -161,6 +162,22 @@ def _provided_formal_record(candidate, sources, cutoff, section, s2_status):
     return record, attempts
 
 
+def _published_doi_fallback(reader, candidate, cutoff, section, s2_status, diagnostic):
+    source, attempt = reader.resolve_published_doi(candidate)
+    diagnostic["published_doi_attempt"] = attempt
+    if not source:
+        return None
+    known_byline = candidate.get("authors")
+    if known_byline and not consistent_byline(known_byline, source["authors"]):
+        diagnostic["published_doi_source_checks"] = [{"status": "index_byline_conflict"}]
+        return None
+    record, checks = _provided_formal_record(candidate, [source], cutoff, section, s2_status)
+    diagnostic["published_doi_source_checks"] = checks
+    if record:
+        record["metadata_source"]["byline_source"] = source["abstract_source"]["byline_source"]
+    return record
+
+
 def resolve_candidate(candidate, cutoff_date=None, *, session=None,
                       formal_reader=None, source_records=(), section="Introduction"):
     urls = list(candidate.get("source_urls") or [])
@@ -173,6 +190,7 @@ def resolve_candidate(candidate, cutoff_date=None, *, session=None,
                   "match_method": result.method, "attempts": result.attempts,
                   "provider_status": {"semantic_scholar": result.status}}
     paper, date_source = result.paper, None
+    reader = formal_reader or FormalAbstractReader(session=session)
     if result.status != "matched":
         diagnostic["returned_record"] = result.paper
         if (result.status in {"api_error", "no_results", "title_mismatch"}
@@ -180,6 +198,10 @@ def resolve_candidate(candidate, cutoff_date=None, *, session=None,
                     and not result.paper.get("publicationDate"))):
             record, attempts = _provided_formal_record(candidate, source_records, cutoff_date, section, result.status)
             diagnostic["provided_source_attempts"] = attempts
+            candidate_ids = identifiers_for(candidate, urls)
+            if not record and not source_records and result.status in {"api_error", "no_results"} and candidate_ids.get("doi"):
+                identified = {**candidate, "identifiers": candidate_ids}
+                record = _published_doi_fallback(reader, identified, cutoff_date, section, result.status, diagnostic)
             if record:
                 if result.status == "date_unknown":
                     conflict = signed_unit_conflict(
@@ -200,8 +222,9 @@ def resolve_candidate(candidate, cutoff_date=None, *, session=None,
                                       publication_date=record["publication_date"])
                 else:
                     record["found_in_sections"] = [section]
-                    diagnostic.update(provider_fallback_status="verified_formal_source",
-                                      reading_status=record["reading_status"], identifiers=record["identifiers"])
+                    fallback = "openalex_published_doi" if "published_doi_attempt" in diagnostic else "verified_formal_source"
+                    diagnostic.update(provider_fallback_status=fallback, reading_status=record["reading_status"],
+                                      identifiers=record["identifiers"])
                     return record, diagnostic
         if date_source is None:
             diagnostic["reading_status"] = "pending_metadata"
@@ -210,7 +233,7 @@ def resolve_candidate(candidate, cutoff_date=None, *, session=None,
     sources = list(source_records)
     record = build_paper_record(paper, candidate, section, key, result.method, sources)
     if not record["abstract"]:
-        official = (formal_reader or FormalAbstractReader(session=session)).resolve(paper)
+        official = reader.resolve(paper)
         diagnostic["formal_fallback_status"] = official.status
         diagnostic["formal_fallback_attempts"] = official.attempts
         if official.record:
@@ -218,11 +241,32 @@ def resolve_candidate(candidate, cutoff_date=None, *, session=None,
             record = build_paper_record(paper, candidate, section, key, result.method, sources)
         if not record["abstract"]:
             record["pending_reason"] = official.status
+            candidate_ids = identifiers_for(candidate, urls)
+            paper_ids = identifiers_for(paper)
+            shared_doi = candidate_ids.get("doi") or paper_ids.get("doi")
+            if (shared_doi and not identities_conflict(candidate_ids, paper_ids)
+                    and official.status in {"api_error", "no_abstract", "no_results", "missing_official_identifier"}):
+                identified = {**candidate, "title": paper["title"], "authors": record["authors"],
+                              "year": paper.get("year"), "identifiers": {**candidate_ids, **paper_ids}}
+                recovered = _published_doi_fallback(reader, identified, cutoff_date, section, result.status,
+                                                   diagnostic)
+                if recovered:
+                    diagnostic["original_index_byline"] = record["authors"]
+                    record.update(abstract=recovered["abstract"], abstract_source=recovered["abstract_source"],
+                                  authors=recovered["authors"], metadata_source=recovered["metadata_source"],
+                                  source_urls=list(dict.fromkeys(record["source_urls"] + recovered["source_urls"])),
+                                  reading_status="abstract_available", pending_reason=None)
+                    record["metadata_source"]["fields"] = ["authors", "abstract"]
+                    record["metadata_source"]["verified_publication_date"] = recovered["publication_date"]
     record["provider_status"] = diagnostic["provider_status"]
     if date_source is not None:
-        record["metadata_source"] = date_source["metadata_source"]
-        record["metadata_source"].update(fields=["publication_date"],
-                                          original_provider_publication_date=result.paper.get("publicationDate"))
+        provenance = date_source["metadata_source"]
+        provenance.update(fields=["publication_date"],
+                          original_provider_publication_date=result.paper.get("publicationDate"))
+        if record.get("metadata_source"):
+            record["metadata_source"]["publication_date_source"] = provenance
+        else:
+            record["metadata_source"] = provenance
     record["found_in_sections"] = [section]
     diagnostic.update(reading_status=record["reading_status"], identifiers=record["identifiers"],
                       source_handoff_diagnostics=record["source_handoff_diagnostics"])

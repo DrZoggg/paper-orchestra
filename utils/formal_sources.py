@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 
 import requests
 from utils.paper_metadata import identifiers_for, identities_conflict
+from utils.openalex_sources import resolve_openalex_source
 from utils.scholar_utils import candidate_conflict
 
 EUROPE_PMC_SEARCH = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -48,6 +49,9 @@ class FormalAbstractReader:
     def __init__(self, session=None):
         self.session = session or requests
         self.cache = {}
+
+    def resolve_published_doi(self, candidate):
+        return resolve_openalex_source(candidate, self.session, self.cache)
 
     def resolve(self, paper):
         ids = identifiers_for(paper)

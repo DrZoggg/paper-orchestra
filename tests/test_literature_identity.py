@@ -239,6 +239,7 @@ class AgentIntegrationTests(OfflineTestCase):
         with tempfile.TemporaryDirectory() as out:
             agent = self.module.HybridLiteratureAgent("missing", "missing", "missing", "missing", out)
             agent.formal_abstract_reader = Mock()
+            agent.formal_abstract_reader.resolve_published_doi.return_value = (None, {"status": "no_results"})
             agent.formal_abstract_reader.resolve.return_value = types.SimpleNamespace(status="no_abstract", record=None, attempts=[])
             papers = {}
             with patch("utils.literature_resolution.s2_resolve_paper", return_value=PaperLookupResult("matched", record(abstract=None), "DOI")):
@@ -269,6 +270,7 @@ class AgentIntegrationTests(OfflineTestCase):
         with tempfile.TemporaryDirectory() as out:
             agent = self.module.HybridLiteratureAgent("missing", "missing", "missing", "missing", out)
             agent.formal_abstract_reader = Mock()
+            agent.formal_abstract_reader.resolve_published_doi.return_value = (None, {"status": "no_results"})
             agent.formal_abstract_reader.resolve.return_value = types.SimpleNamespace(status="api_error", record=None, attempts=[])
             registry = {}; candidate = {"title": record()["title"], "year": 2026, "doi": "10.5555/test"}
             with patch("utils.literature_resolution.s2_resolve_paper", side_effect=[PaperLookupResult("matched", record(abstract=None), "DOI"), PaperLookupResult("matched", record(), "DOI")]):

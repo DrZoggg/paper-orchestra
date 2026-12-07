@@ -86,6 +86,8 @@ The writer preserves DOI, PMID, PMCID, Semantic Scholar IDs and source URLs disc
 
 When S2 has no abstract, the default path reads the same PMID from PubMed, or searches the same DOI/PMID in Europe PMC, checks the returned identity, and retains the formal abstract's provider and source URL. Responses are cached during a run. HTTP errors, no results, date exclusions, identity conflicts and records with no formal abstract are separate outcomes. A candidate with no available official abstract remains in `pending_full_text.json` with known reading routes; it is not silently discarded or cited as already read. The full abstract is retained, including text after character 1500.
 
+For an already identified DOI, the resolver can also recover the indexed abstract from OpenAlex. It verifies the published DOI, title and ordered byline against Crossref, requires an active Creative Commons license on the published version, and checks the publication date against the cutoff. The citation records the abstract source, the Crossref byline and any pre-existing Semantic Scholar lookup result separately. This path runs after a matched record has no usable abstract or when Semantic Scholar is unavailable or has no exact match. It does not participate in finding or ranking candidates.
+
 To resolve already discovered candidates without calling a model, plotting or compiling LaTeX:
 
 ```bash
