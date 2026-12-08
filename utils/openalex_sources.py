@@ -160,7 +160,8 @@ def resolve_openalex_source(candidate, session, cache):
         "year": int(published[:4]), "publication_date": published, "abstract": abstract,
         "abstract_source": {
             "source_type": "formal_abstract", "provider": "openalex", "source_url": work_url,
-            "source_locator": "abstract_inverted_index", "version": "publishedVersion",
+            "source_locator": "abstract_inverted_index",
+            "provider_reported_location_version": location["version"],
             "original_publisher_url": "https://doi.org/" + doi, "license_url": publisher_license,
             "byline_source": {"provider": "crossref", "source_url": CROSSREF_WORKS + encoded},
         },

@@ -105,6 +105,8 @@ class PublishedDoiFallbackTests(OfflineTestCase):
         self.assertEqual(receipt["attempts"][0]["http_status"], 429)
         self.assertEqual(result["identifiers"], {"doi": self.DOI})
         self.assertEqual(result["metadata_source"]["byline_source"]["provider"], "crossref")
+        self.assertEqual(result["abstract_source"]["provider_reported_location_version"], "publishedVersion")
+        self.assertNotIn("version", result["abstract_source"])
 
     def test_matched_index_without_abstract_recovers_verified_ordered_byline(self):
         work, formal = self.responses()
